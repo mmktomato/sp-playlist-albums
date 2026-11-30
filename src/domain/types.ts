@@ -16,6 +16,12 @@ export type Album = {
   removable: boolean
 }
 
+export type PlaylistContents = {
+  albums: Album[]
+  removableItemUris: string[]
+  unremovableCount: number
+}
+
 export type PlaylistSummary = {
   id: string
   name: string

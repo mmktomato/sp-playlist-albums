@@ -38,7 +38,7 @@ src/
   errors.ts            AuthError, ForbiddenError(scope), QuotaExceededError, NetworkError, PartialRemovalError, ApiError
   auth/                PKCE, token storage (localStorage), refresh
   spotify/             fetch client, paging, endpoints, API types
-  domain/              Pure logic: album aggregation, follow filter, playlist classification
+  domain/              Pure logic: album and playlist contents aggregation, follow filter, playlist classification
   hooks/               TanStack Query hooks, useModalFocus (shared by the drawer and BottomSheet), small UI hooks
   components/          UI; components/states/ holds login, loading and error states
   dev/DebugPage.tsx    ?debug=1 page for checking real API responses
