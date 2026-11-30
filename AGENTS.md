@@ -39,7 +39,7 @@ src/
   auth/                PKCE, token storage (localStorage), refresh
   spotify/             fetch client, paging, endpoints, API types
   domain/              Pure logic: album aggregation, follow filter, playlist classification
-  hooks/               TanStack Query hooks, useModalFocus (shared by the drawer and the album sheet), small UI hooks
+  hooks/               TanStack Query hooks, useModalFocus (shared by the drawer and BottomSheet), small UI hooks
   components/          UI; components/states/ holds login, loading and error states
   dev/DebugPage.tsx    ?debug=1 page for checking real API responses
 tests/e2e/             Functional E2E with a mocked Spotify API (projects e2e-*)
