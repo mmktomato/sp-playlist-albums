@@ -84,17 +84,24 @@ export function getPlaylistItemsFirstPageRaw(
   })
 }
 
+export type RemovePlaylistItemsOptions = {
+  onProgress?: (removed: number, total: number) => void
+}
+
 export async function removePlaylistItems(
   playlistId: string,
   uris: readonly string[],
+  options: RemovePlaylistItemsOptions = {},
 ): Promise<void> {
   if (!playlistId) throw new Error('playlistId is required')
   if (uris.length === 0) throw new Error('uris must not be empty')
 
+  const { onProgress } = options
   const chunks: string[][] = []
   for (let i = 0; i < uris.length; i += REMOVE_ITEMS_CHUNK_SIZE) {
     chunks.push(uris.slice(i, i + REMOVE_ITEMS_CHUNK_SIZE))
   }
+  let removed = 0
   for (const [index, chunk] of chunks.entries()) {
     try {
       // No AbortSignal: a sent removal cannot be undone, so aborting gains nothing.
@@ -106,6 +113,8 @@ export async function removePlaylistItems(
       if (index === 0 || error instanceof AuthError) throw error
       throw new PartialRemovalError(index, undefined, { cause: error })
     }
+    removed += chunk.length
+    onProgress?.(removed, uris.length)
   }
 }
 

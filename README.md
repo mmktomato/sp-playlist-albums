@@ -6,6 +6,7 @@ A mobile web app (PWA) that lists the albums in a Spotify playlist, without dupl
 - Tap an album to open it in the Spotify app.
 - A heart shows whether the album is saved in your library.
 - Filter to albums by artists you follow.
+- In playlists you own or collaborate on, remove an album's tracks or all items. Local files can't be removed.
 
 ## Using the app
 

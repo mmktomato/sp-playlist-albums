@@ -111,6 +111,24 @@ export function episodeEntry(): SpotifyPlaylistItem {
   }
 }
 
+export function episodeItemEntry(episodeId: string): SpotifyPlaylistItem {
+  return {
+    is_local: false,
+    item: {
+      type: 'episode',
+      id: episodeId,
+      name: `Episode ${episodeId}`,
+      uri: `spotify:episode:${episodeId}`,
+      album: {
+        id: `show-${episodeId}`,
+        name: 'Podcast Show',
+        uri: `spotify:show:show-${episodeId}`,
+        images: [],
+      },
+    },
+  }
+}
+
 export type PlaylistMeta = {
   id: string
   name: string

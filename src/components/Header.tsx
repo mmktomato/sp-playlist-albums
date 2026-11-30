@@ -14,6 +14,8 @@ type HeaderProps = {
   onFollowToggle: () => void
   reloading: boolean
   onReload: () => void
+  onMoreClick?: () => void
+  moreDisabled: boolean
 }
 
 const iconButton =
@@ -32,6 +34,8 @@ export function Header({
   onFollowToggle,
   reloading,
   onReload,
+  onMoreClick,
+  moreDisabled,
 }: HeaderProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-neutral-200 bg-white/90 pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/90">
@@ -58,14 +62,16 @@ export function Header({
         <div className="min-w-0 text-center">
           <h1 className="truncate text-base font-semibold">{title}</h1>
           {count && (
-            <p className="text-xs text-neutral-600 dark:text-neutral-400">
-              {count.shown} / {count.total} albums
+            <p className="truncate text-xs text-neutral-600 dark:text-neutral-400">
+              {count.shown} / {count.total}
+              <span className="sr-only min-[390px]:not-sr-only"> albums</span>
             </p>
           )}
         </div>
         <div className="flex items-center gap-1">
           <button
             type="button"
+            aria-label="Following only"
             aria-pressed={followOnly}
             aria-busy={followLoading}
             disabled={followDisabled}
@@ -77,7 +83,8 @@ export function Header({
             }`}
           >
             {followLoading && <Spinner className="size-3.5" />}
-            Following only
+            Following
+            <span className="hidden min-[390px]:inline"> only</span>
           </button>
           <button
             type="button"
@@ -97,6 +104,26 @@ export function Header({
               <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4" />
             </svg>
           </button>
+          {onMoreClick && (
+            <button
+              type="button"
+              className={`${iconButton} disabled:opacity-40 disabled:hover:bg-transparent`}
+              aria-label="More"
+              aria-haspopup="dialog"
+              disabled={moreDisabled}
+              onClick={onMoreClick}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+                className="size-5 fill-current"
+              >
+                <circle cx="12" cy="5" r="2" />
+                <circle cx="12" cy="12" r="2" />
+                <circle cx="12" cy="19" r="2" />
+              </svg>
+            </button>
+          )}
         </div>
       </div>
     </header>

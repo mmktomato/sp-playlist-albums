@@ -268,6 +268,17 @@ export class SpotifyMock {
     return { body: { snapshot_id: `snapshot-${this.snapshotCount}` } }
   }
 
+  private flagLocalUris(record: ApiRequestRecord): void {
+    const items = (record.body as { items?: unknown } | null | undefined)?.items
+    if (!Array.isArray(items)) return
+    for (const item of items as ({ uri?: unknown } | null)[]) {
+      const uri = item?.uri
+      if (typeof uri === 'string' && uri.startsWith('spotify:local:')) {
+        this.unhandled.push(`DELETE ${record.url.href} with local URI ${uri}`)
+      }
+    }
+  }
+
   private unhandledMethod(method: string, url: URL): MockResponse {
     this.unhandled.push(`${method} ${url.href}`)
     return spotifyError(405, 'Method not allowed')
@@ -289,6 +300,7 @@ export class SpotifyMock {
       body: readJsonBody(request),
     }
     this.apiRequests.push(record)
+    if (method === 'DELETE') this.flagLocalUris(record)
     if (this.offline) {
       await abort(route)
       return

@@ -128,6 +128,11 @@ async function openDrawer(): Promise<HTMLElement> {
   return screen.findByRole('dialog', { name: 'Playlists' })
 }
 
+function albumCount(text: string) {
+  return (_: string, element: Element | null) =>
+    element?.tagName === 'P' && element.textContent === text
+}
+
 beforeEach(() => {
   vi.mocked(isLoggedIn).mockReturnValue(true)
   vi.mocked(logout).mockReset()
@@ -359,7 +364,7 @@ describe('album list', () => {
     expect(
       within(links[1]).getByRole('img', { name: 'Not saved' }),
     ).toBeInTheDocument()
-    expect(screen.getByText('2 / 2 albums')).toBeInTheDocument()
+    expect(screen.getByText(albumCount('2 / 2 albums'))).toBeInTheDocument()
   })
 
   it('filters by followed album artists and updates the count', async () => {
@@ -379,16 +384,18 @@ describe('album list', () => {
 
     await act(async () => followed.resolve(new Set(['artA'])))
 
-    expect(await screen.findByText('1 / 2 albums')).toBeInTheDocument()
+    expect(
+      await screen.findByText(albumCount('1 / 2 albums')),
+    ).toBeInTheDocument()
     expect(toggle).toHaveAttribute('aria-busy', 'false')
     expect(screen.getAllByRole('link').map((link) => link.textContent)).toEqual(
       [expect.stringContaining('Album A')],
     )
 
     await userEvent.click(toggle)
-    expect(screen.getByText('2 / 2 albums')).toBeInTheDocument()
+    expect(screen.getByText(albumCount('2 / 2 albums'))).toBeInTheDocument()
     await userEvent.click(toggle)
-    expect(screen.getByText('1 / 2 albums')).toBeInTheDocument()
+    expect(screen.getByText(albumCount('1 / 2 albums'))).toBeInTheDocument()
     expect(getFollowedArtistIds).toHaveBeenCalledOnce()
   })
 

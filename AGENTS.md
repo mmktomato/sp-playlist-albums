@@ -40,7 +40,8 @@ src/
   spotify/             fetch client, paging, endpoints, API types
   domain/              Pure logic: album and playlist contents aggregation, follow filter, playlist classification
   hooks/               TanStack Query hooks, useModalFocus (shared by the drawer and BottomSheet), small UI hooks
-  components/          UI; components/states/ holds login, loading and error states
+  components/          UI; BottomSheet and PermissionStep are shared by AlbumActionSheet and PlaylistActionSheet;
+                       components/states/ holds login, loading and error states
   dev/DebugPage.tsx    ?debug=1 page for checking real API responses
 tests/e2e/             Functional E2E with a mocked Spotify API (projects e2e-*)
 tests/pwa/             Manifest, service worker, offline shell (projects pwa-*)
@@ -74,12 +75,20 @@ Whether a playlist is selectable is decided only by `isAccessible` in `src/domai
   - The granted `scope` is stored with the tokens (kept from the previous token when a refresh omits it). Tokens issued before a scope was added lack it, so check `hasGrantedScopes` first and ask the user to log in again. `?debug=1` shows the granted scopes.
 - API client: max 4 concurrent requests. Retry a 401 once with a fresh token. Retry a 429 only when `Retry-After` is at most 10 s, at most twice. Pass `AbortSignal` everywhere except `DELETE` (a sent removal can't be undone), and never turn `AbortError` into `NetworkError`.
 - TanStack Query: queries and mutations use `networkMode: 'always'` and `retry: false`. No refetch on focus or reconnect, `staleTime` 5 min. Retries belong to the client only.
-- Removing an album from a playlist
-  - Use only the `playlistId` snapshotted when the sheet opened and the `trackUris` aggregated from that playlist's items. Never re-read the selected playlist at confirm time.
-  - No removal while the album list is fetching. The mutation cancels that playlist's album query before the `DELETE` and again before writing the cache, so a stale refetch can't bring the album back.
+- Removing items from a playlist
+  - Two actions share `useRemoveFromPlaylist`: removing an album (album sheet) and removing all items (header More button, shown only when `canModify`).
+  - The playlist contents query caches `PlaylistContents`: `albums`, `removableItemUris` (one per occurrence) and `unremovableCount`.
+  - An item is removable when it isn't local (`is_local` on the entry or its content) and its URI matches `^spotify:(track|episode):[A-Za-z0-9]+$`. `type` is ignored. Everything else stays and is counted as unremovable. Null entries dropped by `getPlaylistItems` aren't counted.
+  - Use only what was snapshotted when the sheet opened: the `playlistId`, plus the album's `trackUris` or, for remove-all, the deduplicated URIs (`uniqueUris`) and counts. Never re-read the selected playlist at confirm time.
+  - Remove-all ignores the Following only filter and always targets the whole playlist.
+  - No removal while the album list is fetching. The mutation cancels that playlist's album query before the `DELETE` and again before writing the cache, so a stale refetch can't bring removed items back.
   - Reset the sheet and banner state when the selected playlist changes (during render, not in an effect), so they never reappear on another playlist.
-  - On success, `setQueryData` keeps the previous `updatedAt`. `savedAlbums` is keyed by `dataUpdatedAt`, so this avoids refetching library state.
+  - On album removal success, `setQueryData` keeps the previous `updatedAt`. `savedAlbums` is keyed by `dataUpdatedAt`, so this avoids refetching library state.
+  - On remove-all success, `setQueryData` empties the cache (keeping `updatedAt`), then the contents query is refetched without awaiting it (awaiting keeps the mutation pending). The snapshot may be stale, so the refetch shows what actually remains. `playlists` is not refetched.
   - On failure, refetch the album list unless nothing can have been removed (`ForbiddenError`, `QuotaExceededError`, `AuthError`, or a 4xx `ApiError`). A failure after the first chunk is wrapped in `PartialRemovalError`, except `AuthError`.
+  - Only remove-all uses a `global` banner, when its sheet is gone at settle time (e.g. the selection changed via browser back). That branch only sets the banner and never touches the sheet or focus.
+  - Remove-all progress comes from the `onProgress` option of `removePlaylistItems`. The percentage is shown only when there is more than one chunk.
+- Header: below 390px, the Following only button shows "Following" and the count hides " albums" visually. Accessible names stay the same.
 - Offline: the service worker precaches the app shell only. There is no `runtimeCaching`, so Spotify requests go to the network and failures show the offline state.
 - CSP: injected into `index.html` only in production builds (`vite.config.ts`). Don't use inline scripts, `style` props, or `dangerouslySetInnerHTML`. New image or API hosts must be added to the CSP.
 - Album links are plain `<a href="https://open.spotify.com/album/{id}">` so universal links open the Spotify app.

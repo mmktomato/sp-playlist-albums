@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { logout } from '../auth/auth'
 import { filterByFollowedAlbumArtists } from '../domain/filter'
+import { uniqueUris } from '../domain/playlistContents'
 import { canModify, isAccessible } from '../domain/playlists'
 import type { Album } from '../domain/types'
 import { ForbiddenError, PartialRemovalError } from '../errors'
@@ -11,9 +12,9 @@ import {
   reloadSpotifyData,
   useFollowedArtists,
   useMe,
-  usePlaylistAlbums,
+  usePlaylistContents,
   usePlaylists,
-  useRemoveAlbumFromPlaylist,
+  useRemoveFromPlaylist,
   useSavedAlbums,
 } from '../hooks/spotifyQueries'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
@@ -22,8 +23,9 @@ import { AlbumActionSheet } from './AlbumActionSheet'
 import type { SavedState } from './AlbumCard'
 import { AlbumList } from './AlbumList'
 import { Banner } from './Banner'
-import { formatTracks } from './formatTracks'
+import { formatItems, formatTracks } from './formatTracks'
 import { Header } from './Header'
+import { PlaylistActionSheet } from './PlaylistActionSheet'
 import { PlaylistDrawer, type DrawerStatus } from './PlaylistDrawer'
 import { OFFLINE_MESSAGE, describeError } from './states/describeError'
 import { ErrorState } from './states/ErrorState'
@@ -32,27 +34,59 @@ import { ActionButton, StatusMessage } from './states/StatusMessage'
 
 const APP_TITLE = 'Playlist Albums for Spotify'
 
-type SheetState = {
-  playlistId: string
-  playlistName: string
-  album: Album
-}
+type SheetState =
+  | {
+      kind: 'album'
+      playlistId: string
+      playlistName: string
+      album: Album
+    }
+  | {
+      kind: 'playlist'
+      playlistId: string
+      playlistName: string
+      uris: string[]
+      removableCount: number
+      unremovableCount: number
+      collaborative: boolean
+      hidesFilteredAlbums: boolean
+    }
 
 type BannerState = {
   playlistId: string
+  global: boolean
   role: 'status' | 'alert'
   message: string
 }
 
-function removalErrorMessage(error: unknown): string {
-  if (error instanceof ForbiddenError) return "You can't edit this playlist"
+type RemovalProgressState = {
+  playlistId: string
+  removed: number
+  total: number
+}
+
+type RemovalNoun = 'album' | 'items'
+
+function removalErrorMessage(
+  error: unknown,
+  noun: RemovalNoun,
+  playlistName?: string,
+): string {
+  const from = playlistName === undefined ? '' : ` from “${playlistName}”`
+  if (error instanceof ForbiddenError) {
+    return playlistName === undefined
+      ? "You can't edit this playlist"
+      : `You can't edit “${playlistName}”`
+  }
   if (error instanceof PartialRemovalError) {
-    return `Only some tracks were removed (${describeError(error.cause).title})`
+    const parts = noun === 'album' ? 'tracks' : 'items'
+    return `Only some ${parts} were removed${from} (${describeError(error.cause).title})`
   }
   if (!isNothingRemoved(error)) {
-    return `The removal may not have completed (${describeError(error).title})`
+    return `The removal${from} may not have completed (${describeError(error).title})`
   }
-  return `Couldn't remove the album (${describeError(error).title})`
+  const what = noun === 'album' ? 'the album' : 'the items'
+  return `Couldn't remove ${what}${from} (${describeError(error).title})`
 }
 
 export function MainScreen() {
@@ -76,8 +110,10 @@ export function MainScreen() {
   useEffect(() => {
     sheetRef.current = sheet
   }, [sheet])
-  const removeMutation = useRemoveAlbumFromPlaylist()
+  const removeMutation = useRemoveFromPlaylist()
   const submittingRef = useRef(false)
+  const [removalProgress, setRemovalProgress] =
+    useState<RemovalProgressState | null>(null)
 
   const me = useMe()
   const meId = me.data?.id
@@ -94,15 +130,16 @@ export function MainScreen() {
     meId !== undefined &&
     !isAccessible(selected, meId)
 
-  const { query: albumsQuery, progress } = usePlaylistAlbums(
+  const { query: contentsQuery, progress } = usePlaylistContents(
     selectedId,
     playlists.isSuccess && !selectedRestricted,
   )
-  const albums = albumsQuery.data
+  const contents = contentsQuery.data
+  const albums = contents?.albums
   const savedQuery = useSavedAlbums(
     selectedId,
     albums,
-    albumsQuery.dataUpdatedAt,
+    contentsQuery.dataUpdatedAt,
   )
   const followedQuery = useFollowedArtists(followOnly)
 
@@ -130,16 +167,42 @@ export function MainScreen() {
 
   const showActions =
     selected !== undefined && meId !== undefined && canModify(selected, meId)
-  const actionsDisabled = removeMutation.isPending || albumsQuery.isFetching
+  const actionsDisabled = removeMutation.isPending || contentsQuery.isFetching
 
   const openActions = useCallback(
     (album: Album) => {
       if (!selectedId || !selected) return
       setBanner(null)
-      setSheet({ playlistId: selectedId, playlistName: selected.name, album })
+      setSheet({
+        kind: 'album',
+        playlistId: selectedId,
+        playlistName: selected.name,
+        album,
+      })
     },
     [selectedId, selected],
   )
+
+  const showMore = showActions && contents !== undefined
+  const moreDisabled = actionsDisabled || !online || contentsQuery.isError
+
+  const openPlaylistActions = () => {
+    if (!selectedId || !selected || !contents) return
+    setBanner(null)
+    setSheet({
+      kind: 'playlist',
+      playlistId: selectedId,
+      playlistName: selected.name,
+      uris: uniqueUris(contents.removableItemUris),
+      removableCount: contents.removableItemUris.length,
+      unremovableCount: contents.unremovableCount,
+      collaborative: selected.collaborative,
+      hidesFilteredAlbums:
+        followOnly &&
+        visibleAlbums !== undefined &&
+        visibleAlbums.length < contents.albums.length,
+    })
+  }
 
   const closeSheet = useCallback(() => setSheet(null), [])
 
@@ -147,22 +210,60 @@ export function MainScreen() {
     const snapshot = sheet
     if (!snapshot || submittingRef.current || removeMutation.isPending) return
     submittingRef.current = true
-    const { playlistId, playlistName, album } = snapshot
+    setRemovalProgress(null)
+    const { playlistId, playlistName } = snapshot
+    const isAlbum = snapshot.kind === 'album'
+    const noun: RemovalNoun = isAlbum ? 'album' : 'items'
+    const successMessage = `Removed ${
+      isAlbum
+        ? formatTracks(snapshot.album.trackCount)
+        : formatItems(snapshot.removableCount)
+    } from “${playlistName}”`
     removeMutation.mutate(
-      { playlistId, albumId: album.id, uris: album.trackUris },
+      {
+        playlistId,
+        target: isAlbum
+          ? { kind: 'album', album: snapshot.album }
+          : { kind: 'all', uris: snapshot.uris },
+        onProgress: isAlbum
+          ? undefined
+          : (removed, total) =>
+              setRemovalProgress({ playlistId, removed, total }),
+      },
       {
         onSuccess: () => {
-          if (sheetRef.current !== snapshot) return
+          if (sheetRef.current !== snapshot) {
+            if (!isAlbum) {
+              setBanner({
+                playlistId,
+                global: true,
+                role: 'status',
+                message: successMessage,
+              })
+            }
+            return
+          }
           setSheet(null)
           setBanner({
             playlistId,
+            global: false,
             role: 'status',
-            message: `Removed ${formatTracks(album.trackCount)} from “${playlistName}”`,
+            message: successMessage,
           })
           mainRef.current?.focus()
         },
         onError: (error) => {
-          if (sheetRef.current !== snapshot) return
+          if (sheetRef.current !== snapshot) {
+            if (!isAlbum) {
+              setBanner({
+                playlistId,
+                global: true,
+                role: 'alert',
+                message: removalErrorMessage(error, noun, playlistName),
+              })
+            }
+            return
+          }
           const refetching =
             queryClient.isFetching({
               queryKey: queryKeys.playlistAlbums(playlistId),
@@ -171,8 +272,9 @@ export function MainScreen() {
           setSheet(null)
           setBanner({
             playlistId,
+            global: false,
             role: 'alert',
-            message: removalErrorMessage(error),
+            message: removalErrorMessage(error, noun),
           })
         },
         onSettled: () => {
@@ -196,7 +298,10 @@ export function MainScreen() {
       ? 'error'
       : 'loading'
 
-  const visibleBanner = banner?.playlistId === selectedId ? banner : null
+  const visibleBanner =
+    banner && (banner.global || banner.playlistId === selectedId)
+      ? banner
+      : null
 
   const title =
     selected?.name ??
@@ -227,10 +332,10 @@ export function MainScreen() {
         />
       )
     }
-    if (albumsQuery.isError) {
+    if (contentsQuery.isError) {
       return (
         <ErrorState
-          error={albumsQuery.error}
+          error={contentsQuery.error}
           source="playlist-items"
           onRetry={reload}
         />
@@ -238,7 +343,17 @@ export function MainScreen() {
     }
     if (!albums || !visibleAlbums) return <LoadingState progress={progress} />
     if (albums.length === 0) {
-      return <StatusMessage title="This playlist has no albums to show" />
+      const unremovable = contents?.unremovableCount ?? 0
+      return (
+        <StatusMessage
+          title="This playlist has no albums to show"
+          detail={
+            unremovable > 0
+              ? `${formatItems(unremovable)} can't be shown or removed by this app`
+              : undefined
+          }
+        />
+      )
     }
     if (followOnly && followedQuery.isError) {
       return (
@@ -291,8 +406,10 @@ export function MainScreen() {
         followLoading={followOnly && followedQuery.isFetching}
         followDisabled={!albums || albums.length === 0}
         onFollowToggle={() => setFollowOnly((value) => !value)}
-        reloading={albumsQuery.isFetching || playlists.isFetching}
+        reloading={contentsQuery.isFetching || playlists.isFetching}
         onReload={reload}
+        onMoreClick={showMore ? openPlaylistActions : undefined}
+        moreDisabled={moreDisabled}
       />
       <main
         ref={mainRef}
@@ -306,11 +423,30 @@ export function MainScreen() {
         {renderContent()}
       </main>
       <Banner banner={visibleBanner} onDismiss={() => setBanner(null)} />
-      {sheet && sheet.playlistId === selectedId && (
+      {sheet?.kind === 'album' && sheet.playlistId === selectedId && (
         <AlbumActionSheet
           album={sheet.album}
           playlistName={sheet.playlistName}
           pending={removeMutation.isPending}
+          onConfirm={confirmRemoval}
+          onClose={closeSheet}
+          fallbackFocusRef={mainRef}
+        />
+      )}
+      {sheet?.kind === 'playlist' && sheet.playlistId === selectedId && (
+        <PlaylistActionSheet
+          playlistName={sheet.playlistName}
+          removableCount={sheet.removableCount}
+          unremovableCount={sheet.unremovableCount}
+          uriCount={sheet.uris.length}
+          hidesFilteredAlbums={sheet.hidesFilteredAlbums}
+          collaborative={sheet.collaborative}
+          pending={removeMutation.isPending}
+          progress={
+            removalProgress?.playlistId === sheet.playlistId
+              ? removalProgress
+              : null
+          }
           onConfirm={confirmRemoval}
           onClose={closeSheet}
           fallbackFocusRef={mainRef}

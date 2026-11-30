@@ -9,6 +9,7 @@ import {
   PartialRemovalError,
   QuotaExceededError,
 } from '../errors'
+import type { PlaylistContents } from '../domain/types'
 import { createQueryClient } from '../hooks/queryClient'
 import {
   checkLibraryContains,
@@ -23,6 +24,7 @@ import type {
   SpotifySimplifiedPlaylist,
 } from '../spotify/types'
 import { MainScreen } from './MainScreen'
+import { OFFLINE_MESSAGE } from './states/describeError'
 
 vi.mock('../auth/auth', () => ({
   hasGrantedScopes: vi.fn(),
@@ -31,6 +33,7 @@ vi.mock('../auth/auth', () => ({
 }))
 
 vi.mock('../spotify/endpoints', () => ({
+  REMOVE_ITEMS_CHUNK_SIZE: 100,
   getMe: vi.fn(),
   getMyPlaylists: vi.fn(),
   getPlaylistItems: vi.fn(),
@@ -182,6 +185,78 @@ function albumLinks(): string[] {
     .map((link) => link.getAttribute('href') ?? '')
 }
 
+function albumCount(): HTMLElement {
+  return screen.getByText(
+    (_, element) =>
+      element?.tagName === 'P' &&
+      /^\d+ \/ \d+ albums$/.test(element.textContent ?? ''),
+  )
+}
+
+function moreButton(): HTMLElement {
+  return screen.getByRole('button', { name: 'More' })
+}
+
+async function waitForMore() {
+  await waitFor(() => expect(moreButton()).toBeEnabled())
+}
+
+async function openPlaylistSheet(): Promise<HTMLElement> {
+  await userEvent.click(moreButton())
+  return screen.getByRole('dialog')
+}
+
+async function openRemoveAll(): Promise<HTMLElement> {
+  const sheet = await openPlaylistSheet()
+  await userEvent.click(
+    within(sheet).getByRole('button', { name: 'Remove all items' }),
+  )
+  return screen.getByRole('dialog', { name: /^Remove all items from “.+”\?$/ })
+}
+
+async function removeAll() {
+  const sheet = await openRemoveAll()
+  await userEvent.click(
+    within(sheet).getByRole('button', { name: 'Remove all' }),
+  )
+}
+
+function episode(id: string): SpotifyPlaylistItem {
+  return {
+    is_local: false,
+    item: { type: 'episode', uri: `spotify:episode:${id}` },
+  }
+}
+
+function localFile(name: string): SpotifyPlaylistItem {
+  return {
+    is_local: true,
+    item: { type: 'track', uri: `spotify:local:::${name}:100`, is_local: true },
+  }
+}
+
+function manyTracks(count: number, prefix = 'big'): SpotifyPlaylistItem[] {
+  return Array.from({ length: count }, (_, i) =>
+    entry('albBig', 'Big Album', `${prefix}${i}`),
+  )
+}
+
+type RemovalCall = {
+  uris: readonly string[]
+  onProgress?: (removed: number, total: number) => void
+  done: Deferred<void>
+}
+
+function controlRemovals(): RemovalCall[] {
+  const calls: RemovalCall[] = []
+  vi.mocked(removePlaylistItems).mockImplementation((_id, uris, options) => {
+    const done = deferred<void>()
+    calls.push({ uris, onProgress: options?.onProgress, done })
+    return done.promise
+  })
+  return calls
+}
+
 beforeEach(() => {
   vi.mocked(logout).mockReset()
   vi.mocked(hasGrantedScopes).mockReturnValue(true)
@@ -207,7 +282,18 @@ beforeEach(() => {
 afterEach(() => {
   queryClient.clear()
   history.replaceState(null, '', '/')
+  Reflect.deleteProperty(navigator, 'onLine')
 })
+
+function setOnline(value: boolean) {
+  act(() => {
+    Object.defineProperty(navigator, 'onLine', {
+      configurable: true,
+      get: () => value,
+    })
+    window.dispatchEvent(new Event(value ? 'online' : 'offline'))
+  })
+}
 
 describe('removing an album', () => {
   it('removes the album from the shown playlist only', async () => {
@@ -220,13 +306,21 @@ describe('removing an album', () => {
     const status = await findSuccessBanner()
     expect(status).toHaveTextContent('Removed 2 tracks from “My Mix”')
     expect(removePlaylistItems).toHaveBeenCalledOnce()
-    expect(removePlaylistItems).toHaveBeenCalledWith('mine', [
-      'spotify:track:t1',
-      'spotify:track:t3',
-    ])
+    expect(removePlaylistItems).toHaveBeenCalledWith(
+      'mine',
+      ['spotify:track:t1', 'spotify:track:t3'],
+      { onProgress: undefined },
+    )
+    expect(
+      queryClient.getQueryData<PlaylistContents>(['playlistAlbums', 'mine']),
+    ).toEqual({
+      albums: [expect.objectContaining({ id: 'albB' })],
+      removableItemUris: ['spotify:track:t2'],
+      unremovableCount: 0,
+    })
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(albumLinks()).toEqual(['https://open.spotify.com/album/albB'])
-    expect(screen.getByText('1 / 1 albums')).toBeInTheDocument()
+    expect(albumCount()).toHaveTextContent(/^1 \/ 1 albums$/)
     expect(getPlaylistItems).toHaveBeenCalledOnce()
     expect(checkLibraryContains).toHaveBeenCalledOnce()
     expect(screen.getByRole('main')).toHaveFocus()
@@ -332,7 +426,11 @@ describe('removing an album', () => {
     renderMain()
     await waitForList()
     await removeAlbum('Album A')
-    expect(removePlaylistItems).toHaveBeenCalledWith('mine', expect.anything())
+    expect(removePlaylistItems).toHaveBeenCalledWith(
+      'mine',
+      expect.anything(),
+      expect.anything(),
+    )
 
     navigate('?playlist=collab')
     await screen.findByRole('link', { name: /Album C/ })
@@ -345,13 +443,13 @@ describe('removing an album', () => {
     ])
     expect(
       queryClient
-        .getQueryData<{ id: string }[]>(['playlistAlbums', 'mine'])
-        ?.map((album) => album.id),
+        .getQueryData<PlaylistContents>(['playlistAlbums', 'mine'])
+        ?.albums.map((album) => album.id),
     ).toEqual(['albB'])
     expect(
       queryClient
-        .getQueryData<{ id: string }[]>(['playlistAlbums', 'collab'])
-        ?.map((album) => album.id),
+        .getQueryData<PlaylistContents>(['playlistAlbums', 'collab'])
+        ?.albums.map((album) => album.id),
     ).toEqual(['albA', 'albC'])
 
     navigate('?playlist=mine')
@@ -541,5 +639,490 @@ describe('removing an album', () => {
     expect(
       screen.queryByRole('button', { name: /^More actions for/ }),
     ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'More' }),
+    ).not.toBeInTheDocument()
+  })
+})
+
+describe('removing all items', () => {
+  it('empties the playlist, then refetches only its items', async () => {
+    renderMain()
+    await waitForList()
+    const refetch = deferred<SpotifyPlaylistItem[]>()
+    vi.mocked(getPlaylistItems).mockReturnValue(refetch.promise)
+
+    await removeAll()
+
+    const status = await screen.findByText('Removed 3 items from “My Mix”')
+    expect(status.closest('[role="status"]')).not.toBeNull()
+    expect(removePlaylistItems).toHaveBeenCalledOnce()
+    expect(removePlaylistItems).toHaveBeenCalledWith(
+      'mine',
+      ['spotify:track:t1', 'spotify:track:t2', 'spotify:track:t3'],
+      { onProgress: expect.any(Function) },
+    )
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('main')).toHaveFocus()
+    expect(
+      queryClient.getQueryData<PlaylistContents>(['playlistAlbums', 'mine']),
+    ).toEqual({ albums: [], removableItemUris: [], unremovableCount: 0 })
+    expect(albumLinks()).toEqual([])
+    await waitFor(() => expect(getPlaylistItems).toHaveBeenCalledTimes(2))
+    expect(moreButton()).toBeDisabled()
+
+    await act(async () => refetch.resolve([]))
+
+    expect(
+      await screen.findByText('This playlist has no albums to show'),
+    ).toBeInTheDocument()
+    expect(getPlaylistItems).toHaveBeenCalledTimes(2)
+    expect(getMyPlaylists).toHaveBeenCalledOnce()
+    expect(screen.getByText('Removed 3 items from “My Mix”')).toBeVisible()
+  })
+
+  it('keeps the banner and offers Retry when the refetch fails', async () => {
+    renderMain()
+    await waitForList()
+    const refetch = deferred<SpotifyPlaylistItem[]>()
+    vi.mocked(getPlaylistItems).mockReturnValue(refetch.promise)
+
+    await removeAll()
+    await screen.findByText('Removed 3 items from “My Mix”')
+    await act(async () => refetch.reject(new ApiError(500)))
+
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(screen.getByText('Removed 3 items from “My Mix”')).toBeVisible()
+
+    vi.mocked(getPlaylistItems).mockResolvedValue([])
+    await userEvent.click(retry)
+
+    expect(
+      await screen.findByText('This playlist has no albums to show'),
+    ).toBeInTheDocument()
+    expect(getPlaylistItems).toHaveBeenCalledTimes(3)
+  })
+
+  it('sends the deduplicated URIs snapshotted when the sheet opened', async () => {
+    vi.mocked(getPlaylistItems).mockResolvedValue([
+      entry('albA', 'Album A', 't1'),
+      entry('albB', 'Album B', 't2'),
+      entry('albA', 'Album A', 't1'),
+    ])
+    renderMain()
+    await waitForMore()
+    const sheet = await openRemoveAll()
+    expect(sheet).toHaveAccessibleDescription(
+      "3 items will be removed from this playlist. This can't be undone.",
+    )
+    act(() => {
+      queryClient.setQueryData<PlaylistContents>(['playlistAlbums', 'mine'], {
+        albums: [],
+        removableItemUris: ['spotify:track:other'],
+        unremovableCount: 0,
+      })
+    })
+
+    await userEvent.click(
+      within(sheet).getByRole('button', { name: 'Remove all' }),
+    )
+
+    await screen.findByText('Removed 3 items from “My Mix”')
+    expect(removePlaylistItems).toHaveBeenCalledWith(
+      'mine',
+      ['spotify:track:t1', 'spotify:track:t2'],
+      expect.anything(),
+    )
+  })
+
+  it('mentions the follow filter and other people on a shared playlist', async () => {
+    renderMain('?playlist=collab')
+    await screen.findByRole('link', { name: /Album C/ })
+    await waitForMore()
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Following only' }),
+    )
+    await screen.findByText('No albums by artists you follow')
+
+    const sheet = await openRemoveAll()
+
+    expect(sheet).toHaveAccessibleDescription(
+      [
+        '2 items will be removed from this playlist.',
+        'This includes albums hidden by Following only.',
+        'Items added by other people will be removed too.',
+        "This can't be undone.",
+      ].join(' '),
+    )
+  })
+
+  it('warns the owner of a collaborative playlist about other people', async () => {
+    vi.mocked(getMyPlaylists).mockResolvedValue([
+      ...PLAYLISTS,
+      playlist('ownCollab', 'Own Collab', 'me', true),
+    ])
+    renderMain('?playlist=ownCollab')
+    await waitForMore()
+
+    const sheet = await openRemoveAll()
+
+    expect(sheet).toHaveAccessibleDescription(
+      [
+        '3 items will be removed from this playlist.',
+        'Items added by other people will be removed too.',
+        "This can't be undone.",
+      ].join(' '),
+    )
+  })
+
+  it('does not mention the follow filter when it hides nothing', async () => {
+    vi.mocked(getFollowedArtistIds).mockResolvedValue(
+      new Set(['art-albA', 'art-albB']),
+    )
+    renderMain()
+    await waitForList()
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Following only' }),
+    )
+    await waitFor(() => expect(albumCount()).toHaveTextContent(/^2 \/ 2/))
+    await waitForMore()
+
+    const sheet = await openRemoveAll()
+
+    expect(sheet).toHaveAccessibleDescription(
+      "3 items will be removed from this playlist. This can't be undone.",
+    )
+  })
+
+  it('mentions the follow filter when it hides albums', async () => {
+    vi.mocked(getFollowedArtistIds).mockResolvedValue(new Set(['art-albA']))
+    renderMain()
+    await waitForList()
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Following only' }),
+    )
+    await waitFor(() => expect(albumCount()).toHaveTextContent(/^1 \/ 2/))
+    await waitForMore()
+
+    const sheet = await openRemoveAll()
+
+    expect(sheet).toHaveAccessibleDescription(
+      [
+        '3 items will be removed from this playlist.',
+        'This includes albums hidden by Following only.',
+        "This can't be undone.",
+      ].join(' '),
+    )
+  })
+
+  it('disables More while offline', async () => {
+    renderMain()
+    await waitForList()
+
+    setOnline(false)
+
+    expect(await screen.findByText(OFFLINE_MESSAGE)).toBeInTheDocument()
+    expect(moreButton()).toBeDisabled()
+
+    setOnline(true)
+
+    await waitForList()
+    expect(moreButton()).toBeEnabled()
+  })
+
+  it('disables More when reloading the playlist fails', async () => {
+    renderMain()
+    await waitForList()
+    vi.mocked(getPlaylistItems).mockRejectedValue(new ApiError(500))
+
+    await userEvent.click(screen.getByRole('button', { name: 'Reload' }))
+
+    await screen.findByRole('button', { name: 'Retry' })
+    expect(moreButton()).toBeDisabled()
+
+    vi.mocked(getPlaylistItems).mockResolvedValue(MINE_ITEMS)
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    await waitForList()
+    expect(moreButton()).toBeEnabled()
+  })
+
+  it('sends a single removal when Remove all is tapped twice quickly', async () => {
+    const removal = deferred<void>()
+    vi.mocked(removePlaylistItems).mockReturnValue(removal.promise)
+    renderMain()
+    await waitForList()
+    const sheet = await openRemoveAll()
+    const remove = within(sheet).getByRole('button', { name: 'Remove all' })
+
+    act(() => {
+      remove.click()
+      remove.click()
+    })
+    await act(async () => removal.resolve())
+
+    await screen.findByText('Removed 3 items from “My Mix”')
+    expect(removePlaylistItems).toHaveBeenCalledOnce()
+  })
+
+  it('disables More while the playlist is refetching', async () => {
+    renderMain()
+    await waitForList()
+    expect(moreButton()).toHaveAttribute('aria-haspopup', 'dialog')
+    const refetch = deferred<SpotifyPlaylistItem[]>()
+    vi.mocked(getPlaylistItems).mockReturnValue(refetch.promise)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Reload' }))
+
+    await waitFor(() => expect(moreButton()).toBeDisabled())
+    await act(async () => refetch.resolve(MINE_ITEMS))
+    await waitForMore()
+  })
+
+  it('removes an episodes-only playlist', async () => {
+    vi.mocked(getPlaylistItems).mockResolvedValue([
+      episode('e1'),
+      episode('e2'),
+    ])
+    renderMain()
+    expect(
+      await screen.findByText('This playlist has no albums to show'),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/can't be shown or removed/),
+    ).not.toBeInTheDocument()
+    await waitForMore()
+
+    await removeAll()
+
+    await screen.findByText('Removed 2 items from “My Mix”')
+    expect(removePlaylistItems).toHaveBeenCalledWith(
+      'mine',
+      ['spotify:episode:e1', 'spotify:episode:e2'],
+      expect.anything(),
+    )
+  })
+
+  it('explains a playlist with nothing this app can remove', async () => {
+    vi.mocked(getPlaylistItems).mockResolvedValue([
+      localFile('a'),
+      localFile('b'),
+    ])
+    renderMain()
+    expect(
+      await screen.findByText('This playlist has no albums to show'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText("2 items can't be shown or removed by this app"),
+    ).toBeInTheDocument()
+    await waitForMore()
+
+    const sheet = await openPlaylistSheet()
+    const item = within(sheet).getByRole('button', {
+      name: 'Remove all items',
+    })
+    expect(item).toBeDisabled()
+    expect(item).toHaveAccessibleDescription('Nothing this app can remove')
+  })
+
+  it('sends only the remaining URIs after removing an album', async () => {
+    renderMain()
+    await waitForList()
+    await removeAlbum('Album A')
+    await findSuccessBanner()
+    await waitForMore()
+
+    const sheet = await openRemoveAll()
+    expect(sheet).toHaveAccessibleDescription(
+      "1 item will be removed from this playlist. This can't be undone.",
+    )
+    await userEvent.click(
+      within(sheet).getByRole('button', { name: 'Remove all' }),
+    )
+
+    await screen.findByText('Removed 1 item from “My Mix”')
+    expect(removePlaylistItems).toHaveBeenLastCalledWith(
+      'mine',
+      ['spotify:track:t2'],
+      expect.anything(),
+    )
+  })
+
+  it('shows a global success banner after navigating away', async () => {
+    const removal = deferred<void>()
+    vi.mocked(removePlaylistItems).mockReturnValue(removal.promise)
+    renderMain()
+    await waitForList()
+    await removeAll()
+
+    navigate('?playlist=collab')
+    await screen.findByRole('link', { name: /Album C/ })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    const focused = document.activeElement
+    await act(async () => removal.resolve())
+
+    const text = await screen.findByText('Removed 3 items from “My Mix”')
+    expect(text.closest('[role="status"]')).not.toBeNull()
+    expect(document.activeElement).toBe(focused)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(
+      queryClient.getQueryData<PlaylistContents>(['playlistAlbums', 'mine'])
+        ?.albums,
+    ).toEqual([])
+    expect(albumLinks()).toEqual([
+      'https://open.spotify.com/album/albA',
+      'https://open.spotify.com/album/albC',
+    ])
+  })
+
+  it('shows a global failure banner after navigating away', async () => {
+    const removal = deferred<void>()
+    vi.mocked(removePlaylistItems).mockReturnValue(removal.promise)
+    renderMain()
+    await waitForList()
+    await removeAll()
+
+    navigate('?playlist=collab')
+    await screen.findByRole('link', { name: /Album C/ })
+    const focused = document.activeElement
+    await act(async () => removal.reject(new ApiError(400)))
+
+    await findAlertBanner(/^Couldn't remove the items from “My Mix” \(.+\)$/)
+    expect(document.activeElement).toBe(focused)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('shows a single-chunk removal without a percentage', async () => {
+    const calls = controlRemovals()
+    renderMain()
+    await waitForList()
+    await removeAll()
+
+    expect(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Removing…',
+      }),
+    ).toBeDisabled()
+    await act(async () => calls[0].done.resolve())
+  })
+
+  it('shows the percentage of URIs sent and resets it for the next run', async () => {
+    const items = [...manyTracks(150), ...manyTracks(50)]
+    vi.mocked(getPlaylistItems).mockResolvedValue(items)
+    const calls = controlRemovals()
+    renderMain()
+    await waitForMore()
+
+    const sheet = await openRemoveAll()
+    expect(sheet).toHaveAccessibleDescription(
+      "200 items will be removed from this playlist. This can't be undone.",
+    )
+    await userEvent.click(
+      within(sheet).getByRole('button', { name: 'Remove all' }),
+    )
+    expect(calls[0].uris).toHaveLength(150)
+    expect(
+      within(sheet).getByRole('button', { name: 'Removing… 0%' }),
+    ).toBeInTheDocument()
+
+    act(() => calls[0].onProgress?.(100, 150))
+    expect(
+      within(sheet).getByRole('button', { name: 'Removing… 66%' }),
+    ).toBeInTheDocument()
+
+    await act(async () =>
+      calls[0].done.reject(
+        new PartialRemovalError(1, undefined, { cause: new ApiError(500) }),
+      ),
+    )
+    await findAlertBanner(
+      "Only some items were removed (Couldn't load data from Spotify)",
+    )
+    await waitForMore()
+
+    const again = await openRemoveAll()
+    await userEvent.click(
+      within(again).getByRole('button', { name: 'Remove all' }),
+    )
+    expect(
+      within(again).getByRole('button', { name: 'Removing… 0%' }),
+    ).toBeInTheDocument()
+    await act(async () => calls[1].done.resolve())
+  })
+
+  it('returns focus to More when the sheet is canceled', async () => {
+    renderMain()
+    await waitForList()
+    const sheet = await openPlaylistSheet()
+
+    await userEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(moreButton()).toHaveFocus()
+  })
+
+  it('clears the banner when the sheet opens', async () => {
+    renderMain()
+    await waitForList()
+    await removeAlbum('Album A')
+    await findSuccessBanner()
+    await waitForMore()
+
+    await openPlaylistSheet()
+
+    expect(querySuccessBanner()).not.toBeInTheDocument()
+  })
+
+  it('reports a forbidden playlist without refetching', async () => {
+    vi.mocked(removePlaylistItems).mockRejectedValue(
+      new ForbiddenError('resource'),
+    )
+    renderMain()
+    await waitForList()
+
+    await removeAll()
+
+    await findAlertBanner("You can't edit this playlist")
+    expect(getPlaylistItems).toHaveBeenCalledOnce()
+    expect(moreButton()).toHaveFocus()
+  })
+
+  it.each([
+    ['a client error', new ApiError(400), false],
+    ['the quota running out', new QuotaExceededError(), false],
+    ['a server error', new ApiError(502), true],
+    ['an unknown error', new Error('boom'), true],
+  ])('handles %s', async (_label, error, refetches) => {
+    vi.mocked(removePlaylistItems).mockRejectedValue(error)
+    renderMain()
+    await waitForList()
+
+    await removeAll()
+
+    await findAlertBanner(
+      refetches
+        ? /^The removal may not have completed \(.+\)$/
+        : /^Couldn't remove the items \(.+\)$/,
+    )
+    if (refetches) {
+      await waitFor(() => expect(getPlaylistItems).toHaveBeenCalledTimes(2))
+    } else {
+      expect(getPlaylistItems).toHaveBeenCalledOnce()
+    }
+  })
+
+  it('reports a partial removal and refetches', async () => {
+    vi.mocked(removePlaylistItems).mockRejectedValue(
+      new PartialRemovalError(1, undefined, { cause: new ApiError(500) }),
+    )
+    renderMain()
+    await waitForList()
+
+    await removeAll()
+
+    await findAlertBanner(
+      "Only some items were removed (Couldn't load data from Spotify)",
+    )
+    await waitFor(() => expect(getPlaylistItems).toHaveBeenCalledTimes(2))
   })
 })

@@ -252,8 +252,9 @@ describe('removePlaylistItems', () => {
       return json({ snapshot_id: 's' })
     })
     const uris = trackUris(250)
+    const onProgress = vi.fn()
 
-    await removePlaylistItems('p', uris)
+    await removePlaylistItems('p', uris, { onProgress })
 
     expect(REMOVE_ITEMS_CHUNK_SIZE).toBe(100)
     expect(fetchMock).toHaveBeenCalledTimes(3)
@@ -264,6 +265,39 @@ describe('removePlaylistItems', () => {
     for (const call of [0, 1, 2]) {
       expect(requestedUrl(call).pathname).toBe('/v1/playlists/p/items')
     }
+    expect(onProgress.mock.calls).toEqual([
+      [100, 250],
+      [200, 250],
+      [250, 250],
+    ])
+  })
+
+  it('sends exactly 100 URIs in a single request', async () => {
+    fetchMock.mockImplementation(async () => json({ snapshot_id: 's' }))
+    const uris = trackUris(100)
+    const onProgress = vi.fn()
+
+    await removePlaylistItems('p', uris, { onProgress })
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(sentUris(0)).toEqual(uris)
+    expect(onProgress.mock.calls).toEqual([[100, 100]])
+  })
+
+  it('sends 101 URIs in two requests', async () => {
+    fetchMock.mockImplementation(async () => json({ snapshot_id: 's' }))
+    const uris = trackUris(101)
+    const onProgress = vi.fn()
+
+    await removePlaylistItems('p', uris, { onProgress })
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(sentUris(0)).toEqual(uris.slice(0, 100))
+    expect(sentUris(1)).toEqual(uris.slice(100))
+    expect(onProgress.mock.calls).toEqual([
+      [100, 101],
+      [101, 101],
+    ])
   })
 
   it('throws without a request for empty input', async () => {
@@ -279,12 +313,15 @@ describe('removePlaylistItems', () => {
       }),
     )
 
-    const error = await removePlaylistItems('p', trackUris(150)).catch(
-      (e: unknown) => e,
-    )
+    const onProgress = vi.fn()
+
+    const error = await removePlaylistItems('p', trackUris(150), {
+      onProgress,
+    }).catch((e: unknown) => e)
 
     expect(error).toBeInstanceOf(ForbiddenError)
     expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(onProgress).not.toHaveBeenCalled()
   })
 
   it('throws PartialRemovalError when a later chunk fails', async () => {
@@ -293,10 +330,16 @@ describe('removePlaylistItems', () => {
       .mockResolvedValueOnce(json({ snapshot_id: 's2' }))
       .mockResolvedValueOnce(new Response('oops', { status: 502 }))
 
-    const error = await removePlaylistItems('p', trackUris(350)).catch(
-      (e: unknown) => e,
-    )
+    const onProgress = vi.fn()
 
+    const error = await removePlaylistItems('p', trackUris(350), {
+      onProgress,
+    }).catch((e: unknown) => e)
+
+    expect(onProgress.mock.calls).toEqual([
+      [100, 350],
+      [200, 350],
+    ])
     expect(error).toBeInstanceOf(PartialRemovalError)
     expect((error as PartialRemovalError).succeededChunks).toBe(2)
     const cause = (error as PartialRemovalError).cause

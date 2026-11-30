@@ -5,9 +5,13 @@ import {
   type QueryClient,
 } from '@tanstack/react-query'
 import { useState } from 'react'
-import { aggregateAlbums } from '../domain/albums'
+import {
+  aggregatePlaylist,
+  withoutAlbum,
+  withoutRemovableItems,
+} from '../domain/playlistContents'
 import { classifyPlaylists } from '../domain/playlists'
-import type { Album } from '../domain/types'
+import type { Album, PlaylistContents } from '../domain/types'
 import {
   ApiError,
   AuthError,
@@ -52,7 +56,10 @@ export function usePlaylists(meId: string | undefined) {
 
 export type LoadProgress = { loaded: number; total: number }
 
-export function usePlaylistAlbums(playlistId: string | null, enabled: boolean) {
+export function usePlaylistContents(
+  playlistId: string | null,
+  enabled: boolean,
+) {
   const [progress, setProgress] = useState<{
     playlistId: string
     value: LoadProgress | null
@@ -60,7 +67,7 @@ export function usePlaylistAlbums(playlistId: string | null, enabled: boolean) {
 
   const query = useQuery({
     queryKey: queryKeys.playlistAlbums(playlistId),
-    queryFn: async ({ signal }): Promise<Album[]> => {
+    queryFn: async ({ signal }): Promise<PlaylistContents> => {
       const id = playlistId ?? ''
       setProgress({ playlistId: id, value: null })
       const items = await getPlaylistItems(id, {
@@ -68,7 +75,7 @@ export function usePlaylistAlbums(playlistId: string | null, enabled: boolean) {
         onProgress: (loaded, total) =>
           setProgress({ playlistId: id, value: { loaded, total } }),
       })
-      return aggregateAlbums(items)
+      return aggregatePlaylist(items)
     },
     enabled: enabled && playlistId !== null,
   })
@@ -108,10 +115,13 @@ export function useFollowedArtists(enabled: boolean) {
   })
 }
 
-export type RemoveAlbumVariables = {
+export type RemoveTarget =
+  { kind: 'album'; album: Album } | { kind: 'all'; uris: readonly string[] }
+
+export type RemoveVariables = {
   playlistId: string
-  albumId: string
-  uris: readonly string[]
+  target: RemoveTarget
+  onProgress?: (removed: number, total: number) => void
 }
 
 export function isNothingRemoved(error: unknown): boolean {
@@ -126,24 +136,38 @@ export function isNothingRemoved(error: unknown): boolean {
   return error instanceof ApiError && error.status >= 400 && error.status <= 499
 }
 
-export function useRemoveAlbumFromPlaylist() {
+export function useRemoveFromPlaylist() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ playlistId, uris }: RemoveAlbumVariables) =>
-      removePlaylistItems(playlistId, uris),
+    mutationFn: ({ playlistId, target, onProgress }: RemoveVariables) =>
+      removePlaylistItems(
+        playlistId,
+        target.kind === 'album' ? target.album.trackUris : target.uris,
+        { onProgress },
+      ),
     onMutate: async ({ playlistId }) => {
       await queryClient.cancelQueries({
         queryKey: queryKeys.playlistAlbums(playlistId),
       })
     },
-    onSuccess: async (_data, { playlistId, albumId }) => {
+    onSuccess: async (_data, { playlistId, target }) => {
       const queryKey = queryKeys.playlistAlbums(playlistId)
       await queryClient.cancelQueries({ queryKey })
-      queryClient.setQueryData<Album[]>(
+      const updatedAt = queryClient.getQueryState(queryKey)?.dataUpdatedAt
+      if (target.kind === 'album') {
+        queryClient.setQueryData<PlaylistContents>(
+          queryKey,
+          (contents) => contents && withoutAlbum(contents, target.album),
+          { updatedAt },
+        )
+        return
+      }
+      queryClient.setQueryData<PlaylistContents>(
         queryKey,
-        (albums) => albums?.filter((album) => album.id !== albumId),
-        { updatedAt: queryClient.getQueryState(queryKey)?.dataUpdatedAt },
+        (contents) => contents && withoutRemovableItems(contents),
+        { updatedAt },
       )
+      void queryClient.invalidateQueries({ queryKey })
     },
     onError: (error, { playlistId }) => {
       if (isNothingRemoved(error)) return
