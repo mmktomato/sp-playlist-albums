@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SpotifyPlaylistItem } from '../spotify/types'
 import { aggregateAlbums } from './albums'
-import { filterByFollowedAlbumArtists } from './filter'
+import { filterByFollowedAlbumArtists, uniqueAlbumArtistIds } from './filter'
 
 const entries: SpotifyPlaylistItem[] = [
   {
@@ -61,6 +61,15 @@ const entries: SpotifyPlaylistItem[] = [
     },
   },
 ]
+
+describe('uniqueAlbumArtistIds', () => {
+  it('lists each album artist once in first-appearance order', () => {
+    expect(uniqueAlbumArtistIds(aggregateAlbums(entries))).toEqual([
+      'followed',
+      'other',
+    ])
+  })
+})
 
 describe('filterByFollowedAlbumArtists', () => {
   const albums = aggregateAlbums(entries)
