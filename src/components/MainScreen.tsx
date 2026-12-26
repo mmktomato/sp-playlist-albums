@@ -141,7 +141,12 @@ export function MainScreen() {
     albums,
     contentsQuery.dataUpdatedAt,
   )
-  const followedQuery = useFollowedArtists(followOnly)
+  const followedQuery = useFollowedArtists(
+    selectedId,
+    albums,
+    contentsQuery.dataUpdatedAt,
+    followOnly,
+  )
 
   const visibleAlbums = useMemo(() => {
     if (!albums || !followOnly || !followedQuery.data) return albums

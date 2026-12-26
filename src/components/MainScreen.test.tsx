@@ -13,7 +13,6 @@ import type { PlaylistContents } from '../domain/types'
 import { createQueryClient } from '../hooks/queryClient'
 import {
   checkLibraryContains,
-  getFollowedArtistIds,
   getMe,
   getMyPlaylists,
   getPlaylistItems,
@@ -37,7 +36,6 @@ vi.mock('../spotify/endpoints', () => ({
   getMe: vi.fn(),
   getMyPlaylists: vi.fn(),
   getPlaylistItems: vi.fn(),
-  getFollowedArtistIds: vi.fn(),
   checkLibraryContains: vi.fn(),
   removePlaylistItems: vi.fn(),
 }))
@@ -241,6 +239,24 @@ function manyTracks(count: number, prefix = 'big'): SpotifyPlaylistItem[] {
   )
 }
 
+function followArtists(...ids: string[]) {
+  vi.mocked(checkLibraryContains).mockImplementation(async (uris) =>
+    uris.map((uri) => ids.some((id) => uri === `spotify:artist:${id}`)),
+  )
+}
+
+function artistChecks(): (readonly string[])[] {
+  return vi
+    .mocked(checkLibraryContains)
+    .mock.calls.map(([uris]) => uris)
+    .filter((uris) => uris.some((uri) => uri.startsWith('spotify:artist:')))
+}
+
+async function turnOnFollowFilter(count: RegExp) {
+  await userEvent.click(screen.getByRole('button', { name: 'Following only' }))
+  await waitFor(() => expect(albumCount()).toHaveTextContent(count))
+}
+
 type RemovalCall = {
   uris: readonly string[]
   onProgress?: (removed: number, total: number) => void
@@ -274,7 +290,6 @@ beforeEach(() => {
   vi.mocked(checkLibraryContains).mockImplementation(async (uris) =>
     uris.map(() => false),
   )
-  vi.mocked(getFollowedArtistIds).mockResolvedValue(new Set())
   vi.mocked(removePlaylistItems).mockReset()
   vi.mocked(removePlaylistItems).mockResolvedValue()
 })
@@ -294,6 +309,93 @@ function setOnline(value: boolean) {
     window.dispatchEvent(new Event(value ? 'online' : 'offline'))
   })
 }
+
+describe('follow filter', () => {
+  it('checks the artists of each playlist separately', async () => {
+    followArtists('art-albA', 'art-albC')
+    renderMain()
+    await waitForList()
+    await turnOnFollowFilter(/^1 \/ 2/)
+
+    navigate('?playlist=collab')
+
+    await waitFor(() =>
+      expect(albumLinks()).toEqual([
+        'https://open.spotify.com/album/albA',
+        'https://open.spotify.com/album/albC',
+      ]),
+    )
+    await waitFor(() =>
+      expect(artistChecks()).toEqual([
+        ['spotify:artist:art-albA', 'spotify:artist:art-albB'],
+        ['spotify:artist:art-albA', 'spotify:artist:art-albC'],
+      ]),
+    )
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Following only' }),
+      ).toHaveAttribute('aria-busy', 'false'),
+    )
+    expect(albumCount()).toHaveTextContent(/^2 \/ 2/)
+  })
+
+  it('does not check again after removing an album', async () => {
+    followArtists('art-albA')
+    renderMain()
+    await waitForList()
+    await turnOnFollowFilter(/^1 \/ 2/)
+
+    await removeAlbum('Album A')
+
+    await findSuccessBanner()
+    expect(
+      screen.getByText('No albums by artists you follow'),
+    ).toBeInTheDocument()
+    expect(artistChecks()).toHaveLength(1)
+  })
+
+  it('keeps filtering while a reload checks the artists again', async () => {
+    followArtists('art-albA')
+    renderMain()
+    await waitForList()
+    await turnOnFollowFilter(/^1 \/ 2/)
+    const recheck = deferred<boolean[]>()
+    vi.mocked(checkLibraryContains).mockImplementation((uris) =>
+      uris[0].startsWith('spotify:artist:')
+        ? recheck.promise
+        : Promise.resolve(uris.map(() => false)),
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: 'Reload' }))
+
+    await waitFor(() => expect(artistChecks()).toHaveLength(2))
+    expect(albumLinks()).toEqual(['https://open.spotify.com/album/albA'])
+
+    await act(async () => recheck.resolve([false, true]))
+
+    await waitFor(() =>
+      expect(albumLinks()).toEqual(['https://open.spotify.com/album/albB']),
+    )
+    expect(artistChecks()).toHaveLength(2)
+  })
+
+  it('shows an error and retries when the check fails', async () => {
+    renderMain()
+    await waitForList()
+    vi.mocked(checkLibraryContains).mockRejectedValueOnce(new ApiError(500))
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Following only' }),
+    )
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    followArtists('art-albB')
+
+    await userEvent.click(retry)
+
+    await waitFor(() =>
+      expect(albumLinks()).toEqual(['https://open.spotify.com/album/albB']),
+    )
+  })
+})
 
 describe('removing an album', () => {
   it('removes the album from the shown playlist only', async () => {
@@ -776,9 +878,7 @@ describe('removing all items', () => {
   })
 
   it('does not mention the follow filter when it hides nothing', async () => {
-    vi.mocked(getFollowedArtistIds).mockResolvedValue(
-      new Set(['art-albA', 'art-albB']),
-    )
+    followArtists('art-albA', 'art-albB')
     renderMain()
     await waitForList()
     await userEvent.click(
@@ -795,7 +895,7 @@ describe('removing all items', () => {
   })
 
   it('mentions the follow filter when it hides albums', async () => {
-    vi.mocked(getFollowedArtistIds).mockResolvedValue(new Set(['art-albA']))
+    followArtists('art-albA')
     renderMain()
     await waitForList()
     await userEvent.click(

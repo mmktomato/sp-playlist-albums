@@ -4,9 +4,10 @@ import {
   ALPHA,
   BRAVO,
   CHARLIE,
-  FOLLOWED_FILLER_COUNT,
+  FOLLOWED_ARTIST,
   OTHER_ARTIST,
   PLAYLISTS,
+  THIRD_ARTIST,
   album,
   imageUrl,
   trackEntry,
@@ -99,7 +100,11 @@ test('follow filter keeps only albums whose album artists are followed', async (
 }) => {
   await page.goto(`./?playlist=${PLAYLISTS.mine.id}`)
   await expect(page.getByText('3 / 3 albums')).toBeVisible()
-  expect(spotify.requestsTo('/v1/me/following')).toHaveLength(0)
+  await expect(
+    albumLink(page, ALPHA.name).getByRole('img', { name: SAVED, exact: true }),
+  ).toBeVisible()
+  const containsRequests = () => spotify.requestsTo('/v1/me/library/contains')
+  expect(containsRequests()).toHaveLength(1)
 
   const toggle = page.getByRole('button', { name: 'Following only' })
   await expect(toggle).toHaveAttribute('aria-pressed', 'false')
@@ -112,12 +117,11 @@ test('follow filter keeps only albums whose album artists are followed', async (
   await expect(links.first()).toContainText(ALPHA.name)
   await expect(albumLink(page, BRAVO.name)).toHaveCount(0)
 
-  const followingRequests = spotify.requestsTo('/v1/me/following')
-  expect(followingRequests).toHaveLength(
-    Math.ceil((FOLLOWED_FILLER_COUNT + 1) / 50),
+  expect(containsRequests()).toHaveLength(2)
+  expect(containsRequests()[1].searchParams.get('uris')).toBe(
+    [FOLLOWED_ARTIST.uri, OTHER_ARTIST.uri, THIRD_ARTIST.uri].join(','),
   )
-  expect(followingRequests[0].searchParams.get('type')).toBe('artist')
-  expect(followingRequests[1].searchParams.get('after')).not.toBeNull()
+  expect(spotify.requestsTo('/v1/me/following')).toHaveLength(0)
 
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-pressed', 'false')
@@ -126,9 +130,7 @@ test('follow filter keeps only albums whose album artists are followed', async (
 
   await toggle.click()
   await expect(page.getByText('1 / 3 albums')).toBeVisible()
-  expect(spotify.requestsTo('/v1/me/following')).toHaveLength(
-    followingRequests.length,
-  )
+  expect(containsRequests()).toHaveLength(2)
 })
 
 test('album cards show the total track count of the album', async ({

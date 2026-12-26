@@ -56,8 +56,8 @@ These shape the design. Check the [migration guide](https://developer.spotify.co
 
 - Playlist tracks: `GET /playlists/{id}/items` (`/tracks` was removed). Entries carry the track in `item`; the deprecated `track` key may also appear, so read `item ?? track`. `limit` max 50. Returns 403 unless the user owns or collaborates on the playlist.
 - Remove tracks: `DELETE /playlists/{id}/items` with body `{ "items": [{ "uri": "..." }] }`, up to 100 URIs per call. It removes every occurrence of each URI in that playlist; there is no positional removal. Needs `playlist-modify-public` and `playlist-modify-private`.
-- Saved check: `GET /me/library/contains?uris=...` with up to 40 URIs. The per-type `contains` endpoints were removed.
-- Followed artists: `GET /me/following?type=artist` (cursor paging, limit 50).
+- Saved and followed check: `GET /me/library/contains?uris=...` with up to 40 URIs, including `spotify:artist:` URIs. The per-type `contains` endpoints were removed.
+- Followed artists: `GET /me/following?type=artist` (cursor paging, limit 50). Pages can't be fetched in parallel, so only the `?debug=1` page uses it.
 - Batch endpoints (`GET /albums?ids=`) and `GET /users/{id}/playlists` were removed. Albums come from `item.album` in playlist items.
 - Refresh tokens expire 6 months after authorization; the token endpoint then returns `400 invalid_grant`.
 - Quota is per developer account; exhaustion returns 429 with `reason: QUOTA_EXCEEDED`.
@@ -88,6 +88,7 @@ Whether a playlist is selectable is decided only by `isAccessible` in `src/domai
   - On failure, refetch the album list unless nothing can have been removed (`ForbiddenError`, `QuotaExceededError`, `AuthError`, or a 4xx `ApiError`). A failure after the first chunk is wrapped in `PartialRemovalError`, except `AuthError`.
   - Only remove-all uses a `global` banner, when its sheet is gone at settle time (e.g. the selection changed via browser back). That branch only sets the banner and never touches the sheet or focus.
   - Remove-all progress comes from the `onProgress` option of `removePlaylistItems`. The percentage is shown only when there is more than one chunk.
+- Following only: check only the album artists of the shown playlist, when the filter is on. `followedArtists` is keyed by `dataUpdatedAt` like `savedAlbums`, so a reload checks again and an album removal doesn't.
 - Header: below 390px, the Following only button shows "Following" and the count hides " albums" visually. Accessible names stay the same.
 - Offline: the service worker precaches the app shell only. There is no `runtimeCaching`, so Spotify requests go to the network and failures show the offline state.
 - CSP: injected into `index.html` only in production builds (`vite.config.ts`). Don't use inline scripts, `style` props, or `dangerouslySetInnerHTML`. New image or API hosts must be added to the CSP.

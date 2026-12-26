@@ -12,7 +12,6 @@ import {
 } from './errors'
 import {
   checkLibraryContains,
-  getFollowedArtistIds,
   getMe,
   getMyPlaylists,
   getPlaylistItems,
@@ -32,7 +31,6 @@ vi.mock('./spotify/endpoints', () => ({
   getMe: vi.fn(),
   getMyPlaylists: vi.fn(),
   getPlaylistItems: vi.fn(),
-  getFollowedArtistIds: vi.fn(),
   checkLibraryContains: vi.fn(),
 }))
 
@@ -146,8 +144,6 @@ beforeEach(() => {
   vi.mocked(getPlaylistItems).mockResolvedValue(ITEMS)
   vi.mocked(checkLibraryContains).mockReset()
   vi.mocked(checkLibraryContains).mockResolvedValue([true, false])
-  vi.mocked(getFollowedArtistIds).mockReset()
-  vi.mocked(getFollowedArtistIds).mockResolvedValue(new Set(['artA']))
 })
 
 afterEach(() => {
@@ -368,11 +364,11 @@ describe('album list', () => {
   })
 
   it('filters by followed album artists and updates the count', async () => {
-    const followed = deferred<Set<string>>()
-    vi.mocked(getFollowedArtistIds).mockReturnValue(followed.promise)
     renderApp('?playlist=mine')
-    await screen.findAllByRole('link')
-    expect(getFollowedArtistIds).not.toHaveBeenCalled()
+    await screen.findByRole('img', { name: 'Saved to library' })
+    expect(checkLibraryContains).toHaveBeenCalledOnce()
+    const followed = deferred<boolean[]>()
+    vi.mocked(checkLibraryContains).mockReturnValue(followed.promise)
 
     const toggle = screen.getByRole('button', { name: 'Following only' })
     expect(toggle).toHaveAttribute('aria-pressed', 'false')
@@ -380,9 +376,13 @@ describe('album list', () => {
     await userEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-pressed', 'true')
     expect(toggle).toHaveAttribute('aria-busy', 'true')
-    expect(getFollowedArtistIds).toHaveBeenCalledOnce()
+    expect(checkLibraryContains).toHaveBeenCalledTimes(2)
+    expect(checkLibraryContains).toHaveBeenLastCalledWith(
+      ['spotify:artist:artA', 'spotify:artist:artB'],
+      expect.any(AbortSignal),
+    )
 
-    await act(async () => followed.resolve(new Set(['artA'])))
+    await act(async () => followed.resolve([true, false]))
 
     expect(
       await screen.findByText(albumCount('1 / 2 albums')),
@@ -396,7 +396,7 @@ describe('album list', () => {
     expect(screen.getByText(albumCount('2 / 2 albums'))).toBeInTheDocument()
     await userEvent.click(toggle)
     expect(screen.getByText(albumCount('1 / 2 albums'))).toBeInTheDocument()
-    expect(getFollowedArtistIds).toHaveBeenCalledOnce()
+    expect(checkLibraryContains).toHaveBeenCalledTimes(2)
   })
 
   it('explains when the playlist has no albums', async () => {

@@ -5,6 +5,7 @@ import {
   type QueryClient,
 } from '@tanstack/react-query'
 import { useState } from 'react'
+import { uniqueAlbumArtistIds } from '../domain/filter'
 import {
   aggregatePlaylist,
   withoutAlbum,
@@ -21,7 +22,6 @@ import {
 } from '../errors'
 import {
   checkLibraryContains,
-  getFollowedArtistIds,
   getMe,
   getMyPlaylists,
   getPlaylistItems,
@@ -35,7 +35,8 @@ export const queryKeys = {
     ['playlistAlbums', playlistId] as const,
   savedAlbums: (playlistId: string | null, albumsUpdatedAt: number) =>
     ['savedAlbums', playlistId, albumsUpdatedAt] as const,
-  followedArtists: ['followedArtists'] as const,
+  followedArtists: (playlistId: string | null, albumsUpdatedAt: number) =>
+    ['followedArtists', playlistId, albumsUpdatedAt] as const,
 }
 
 export function useMe() {
@@ -105,13 +106,26 @@ export function useSavedAlbums(
   })
 }
 
-export function useFollowedArtists(enabled: boolean) {
+export function useFollowedArtists(
+  playlistId: string | null,
+  albums: readonly Album[] | undefined,
+  albumsUpdatedAt: number,
+  enabled: boolean,
+) {
   return useQuery({
-    queryKey: queryKeys.followedArtists,
-    queryFn: ({ signal }) => getFollowedArtistIds(signal),
-    enabled,
+    queryKey: queryKeys.followedArtists(playlistId, albumsUpdatedAt),
+    queryFn: async ({ signal }) => {
+      const ids = uniqueAlbumArtistIds(albums ?? [])
+      const flags = await checkLibraryContains(
+        ids.map((id) => `spotify:artist:${id}`),
+        signal,
+      )
+      return new Set(ids.filter((_, i) => flags[i]))
+    },
+    enabled: enabled && albums !== undefined && albums.length > 0,
     staleTime: Infinity,
-    gcTime: Infinity,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === playlistId ? previous : undefined,
   })
 }
 
@@ -180,6 +194,7 @@ export function useRemoveFromPlaylist() {
 
 export function reloadSpotifyData(queryClient: QueryClient): Promise<void> {
   return queryClient.invalidateQueries({
-    predicate: (query) => query.queryKey[0] !== 'savedAlbums',
+    predicate: ({ queryKey }) =>
+      queryKey[0] !== 'savedAlbums' && queryKey[0] !== 'followedArtists',
   })
 }

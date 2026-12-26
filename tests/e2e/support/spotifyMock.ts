@@ -213,11 +213,11 @@ export class SpotifyMock {
         return { body: cursorPage(data.followedArtists, url) }
       case '/v1/me/library/contains': {
         const uris = (url.searchParams.get('uris') ?? '').split(',')
-        return {
-          body: uris.map((uri) =>
-            data.savedAlbumIds.has(uri.replace(/^spotify:album:/, '')),
-          ),
-        }
+        const contained = new Set([
+          ...[...data.savedAlbumIds].map((id) => `spotify:album:${id}`),
+          ...data.followedArtists.map(({ id }) => `spotify:artist:${id}`),
+        ])
+        return { body: uris.map((uri) => contained.has(uri)) }
       }
     }
     const itemsMatch = PLAYLIST_ITEMS_PATH.exec(url.pathname)
